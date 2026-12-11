@@ -11,6 +11,7 @@ import { Runs } from '../experiments/runs.mjs';
 import { labelTime, runClock, sceneCondition } from '../experiments/exposure.mjs';
 import { collectCosts, classifyBuild, PlateJobs } from '../experiments/resources.mjs';
 import { checkRead, checkCapture, rerunAdvice } from '../experiments/budgets.mjs';
+import { PlateAccount, resolveResourceGate } from '../experiments/plate-ledger.mjs';
 import { Bookmarks } from '../recovery/bookmarks.mjs';
 import { ReaderStore } from '../recovery/storage.mjs';
 import { Journeys } from '../recovery/journeys.mjs';
@@ -53,6 +54,7 @@ export class Desk {
   #paintRequest = 0;
   #documentKey = crypto.randomUUID();
   #round = 0;
+  #plateAccount = new PlateAccount(document.visibilityState);
 
   constructor(root) {
     this.#root = root;
@@ -144,6 +146,11 @@ export class Desk {
     this.$('left-record').addEventListener('change', () => this.#compare());
     this.$('right-record').addEventListener('change', () => this.#compare());
     this.$('repeat-run').addEventListener('click', () => this.#startRepeat());
+    this.$('rerun-instant').addEventListener('click', () => {
+      this.$('profile-option').value = 'quick';
+      this.#applyOptions({ profile: 'quick' });
+      this.#say('响应条件已切为即时图版，点击「开始实验」即可按即时图版复跑。');
+    });
   }
 
   #say(text) {
@@ -243,6 +250,7 @@ export class Desk {
   }
 
   #onLife = event => {
+    this.#plateAccount.observe(event);
     this.#runs.append(event);
     if (event.kind === 'pageshow') {
       const journey = this.#journeys.arrive(event);
@@ -321,6 +329,8 @@ export class Desk {
     this.#page.action('run-finish', {});
     const run = this.#runs.seal(Date.now());
     const cost = collectCosts(this.#timings.resources, run.resourceStart);
+    cost.plateTransfers = this.#plateAccount.transfers(cost.entries);
+    cost.plateGate = resolveResourceGate(cost, cost.plateTransfers);
     const record = createRecord({ run, cost, journey: this.#journeys.latest(), options: this.#parameters, now: Date.now() });
     if (!this.#store.commit(record)) return this.#say('本机没能封存记录，检查浏览器存储额度。');
     this.#drawReadings();
@@ -344,8 +354,15 @@ export class Desk {
     } else if (this.#bench === 'resources') {
       const rows = this.#timings.resources;
       const costs = collectCosts(rows, this.#runs.active?.resourceStart ?? 0);
-      const refs = { gate: this.$('resource-gate'), total: this.$('cost-totals'), list: this.$('resource-list'), chunks: this.$('chunk-list') };
-      showResources(refs, costs, classifyBuild(this.#manifest, rows));
+      const transfers = this.#plateAccount.transfers(costs.entries);
+      const gate = resolveResourceGate(costs, transfers);
+      costs.plateTransfers = transfers;
+      costs.plateGate = gate;
+      const refs = {
+        gate: this.$('resource-gate'), total: this.$('cost-totals'), list: this.$('resource-list'),
+        chunks: this.$('chunk-list'), plates: this.$('plate-transfers'), rerun: this.$('rerun-instant'),
+      };
+      showResources(refs, costs, classifyBuild(this.#manifest, rows), { transfers, gate });
     } else if (this.#bench === 'comparison') {
       chooseRecords(this.$('left-record'), this.$('right-record'), this.#store.records());
       this.#compare();

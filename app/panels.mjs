@@ -30,8 +30,11 @@ function table(host, labels, records) {
   }
   head.append(titles);
   const body = item('tbody');
-  for (const { cells, detail } of records) {
-    const tr = item('tr');
+  for (const { cells, detail, dataset, className } of records) {
+    const tr = item('tr', null, className || null);
+    if (dataset) {
+      for (const [key, value] of Object.entries(dataset)) tr.dataset[key] = value ?? '';
+    }
     for (const [index, value] of cells.entries()) {
       tr.append(item('td', value, index === 0 ? 'table-key' : null));
     }
@@ -62,27 +65,139 @@ export function showTimeline(host, status, journal) {
   })));
 }
 
-export function showResources(refs, costs, modules) {
+function msText(value) {
+  return Number.isFinite(value) ? Math.round(value) + ' ms' : '—';
+}
+
+export function showPlateTransfers(host, transfers) {
+  if (!host) return;
+  host.replaceChildren();
+  if (!transfers.length) {
+    host.append(item('p', '打开图版后，每一笔图版请求单独列为一笔整段耗时，并拆分前台与后台时间；同一路径再次请求会各记一笔。', 'empty'));
+    return;
+  }
+  const tableEl = item('table', null, 'records-table plate-transfer-table');
+  const head = item('thead');
+  const headRow = item('tr');
+  for (const label of ['图版请求', '响应条件', '整段（一笔）', '前台耗时', '后台耗时', '分段核对']) {
+    headRow.append(item('th', label));
+  }
+  head.append(headRow);
+  const body = item('tbody');
+  for (const transfer of transfers) {
+    const tr = item('tr', null, 'plate-transfer'
+      + (transfer.backgroundOnly ? ' is-background-only' : '')
+      + (transfer.blocksProof ? ' is-blocking' : ''));
+    tr.dataset.case = transfer.caseId ?? '';
+    tr.dataset.key = transfer.key ?? '';
+    tr.dataset.path = transfer.path ?? '';
+    tr.dataset.totalMs = String(Math.round(transfer.totalMs ?? 0));
+    tr.dataset.foregroundMs = String(Math.round(transfer.foregroundMs ?? 0));
+    tr.dataset.backgroundMs = String(Math.round(transfer.backgroundMs ?? 0));
+    tr.dataset.backgroundOnly = String(Boolean(transfer.backgroundOnly));
+    tr.dataset.blocksProof = String(Boolean(transfer.blocksProof));
+
+    const requestTd = item('td', null, 'table-key');
+    requestTd.append(item('strong', transfer.path));
+    requestTd.append(item('small', '请求编号 ' + (transfer.caseId || '—') + (transfer.plate ? ' · ' + transfer.plate : ''), 'plate-case'));
+    tr.append(requestTd);
+    tr.append(item('td', transfer.profileLabel ?? transfer.profile ?? '—'));
+
+    const totalTd = item('td');
+    totalTd.append(item('span', msText(transfer.totalMs), 'plate-total-ms'));
+    totalTd.append(item('small', '整段只列一笔', 'plate-once'));
+    tr.append(totalTd);
+
+    const foregroundTd = item('td', null, 'plate-fg');
+    foregroundTd.dataset.ms = String(Math.round(transfer.foregroundMs ?? 0));
+    foregroundTd.append(item('span', '前台 ' + msText(transfer.foregroundMs)));
+    tr.append(foregroundTd);
+
+    const backgroundTd = item('td', null, 'plate-bg');
+    backgroundTd.dataset.ms = String(Math.round(transfer.backgroundMs ?? 0));
+    backgroundTd.append(item('span', '后台 ' + msText(transfer.backgroundMs)));
+    tr.append(backgroundTd);
+
+    const verdictTd = item('td');
+    const splitBar = item('span', null, 'plate-split-bar');
+    const total = Math.max(1, (transfer.foregroundMs ?? 0) + (transfer.backgroundMs ?? 0));
+    const foregroundBar = item('span', null, 'bar-fg');
+    foregroundBar.style.width = (100 * (transfer.foregroundMs ?? 0) / total) + '%';
+    const backgroundBar = item('span', null, 'bar-bg');
+    backgroundBar.style.width = (100 * (transfer.backgroundMs ?? 0) / total) + '%';
+    splitBar.append(foregroundBar, backgroundBar);
+    verdictTd.append(splitBar);
+    let verdict;
+    let tone;
+    if (transfer.blocksProof) {
+      verdict = '可见核样等待超时 · 建议即时图版';
+      tone = 'plate-verdict attention';
+    } else if (transfer.backgroundOnly) {
+      verdict = '纯后台传输 · 已留在资源账';
+      tone = 'plate-verdict muted';
+    } else {
+      verdict = '前台等待在预算内';
+      tone = 'plate-verdict success';
+    }
+    verdictTd.append(item('span', verdict, tone));
+    tr.append(verdictTd);
+    body.append(tr);
+  }
+  tableEl.append(head, body);
+  host.append(tableEl);
+}
+
+export function showResources(refs, costs, modules, account = null) {
   const result = checkDelivery(costs);
-  refs.gate.textContent = result.label;
-  refs.gate.className = result.pass ? 'success' : 'attention';
+  const gate = account?.gate ?? null;
+  refs.gate.textContent = gate ? gate.label : result.label;
+  refs.gate.className = gate ? gate.tone : result.pass ? 'success' : 'attention';
+  refs.gate.dataset.verdict = gate ? (gate.rerun ? 'rerun-instant' : gate.tone) : result.pass ? 'success' : 'attention';
+  if (refs.rerun) refs.rerun.hidden = !gate?.rerun;
+
+  const transfers = account?.transfers ?? [];
+  const transferByKey = new Map(transfers.map(transfer => [transfer.key, transfer]));
   const list = item('dl', null, 'transfers');
   const groups = [
     ['图版传输', costs.plateBytes + ' B'],
     ['模块传输', costs.moduleBytes + ' B'],
     ['最慢整项', costs.longest + ' ms'],
   ];
+  if (transfers.length) {
+    const foregroundTotal = Math.round(transfers.reduce((sum, transfer) => sum + (transfer.foregroundMs ?? 0), 0));
+    const backgroundTotal = Math.round(transfers.reduce((sum, transfer) => sum + (transfer.backgroundMs ?? 0), 0));
+    groups.push(['图版前台合计', foregroundTotal + ' ms']);
+    groups.push(['图版后台合计', backgroundTotal + ' ms']);
+  }
   for (const [name, amount] of groups) {
     const pair = item('div');
     pair.append(item('dt', name), item('dd', amount));
     list.append(pair);
   }
   refs.total.replaceChildren(list);
-  const entries = costs.entries.slice().reverse().map(row => ({
-    cells: [row.path, Math.round(row.start) + ' ms', Math.round(row.end) + ' ms', row.transfer + ' B', Math.round(row.ms) + ' ms'],
-    detail: detailDisclosure(row),
-  }));
-  table(refs.list, ['本地资源', '起点', '完成', '传输', '跨度', '细节'], entries);
+  const entries = costs.entries.slice().reverse().map(row => {
+    const transfer = transferByKey.get(row.key) ?? null;
+    return {
+      cells: [
+        row.path,
+        Math.round(row.start) + ' ms',
+        Math.round(row.end) + ' ms',
+        row.transfer + ' B',
+        Math.round(row.ms) + ' ms',
+        transfer ? msText(transfer.foregroundMs) : '—',
+        transfer ? msText(transfer.backgroundMs) : '—',
+      ],
+      detail: detailDisclosure(row),
+      dataset: {
+        resourceKey: row.key,
+        asset: row.asset ?? '',
+        case: transfer?.caseId ?? '',
+      },
+      className: transfer?.backgroundOnly ? 'row-background-only' : transfer?.blocksProof ? 'row-blocking' : '',
+    };
+  });
+  table(refs.list, ['本地资源', '起点', '完成', '传输', '跨度', '前台', '后台', '细节'], entries);
+  showPlateTransfers(refs.plates, transfers);
   refs.chunks.replaceChildren();
   for (const module of modules) {
     const li = item('li');
